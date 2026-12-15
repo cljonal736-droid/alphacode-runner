@@ -1,0 +1,204 @@
+// Alphacode runner server — Codespace ke andar chalta hai.
+//   WS   /pty?cols=80&rows=24   -> asli shell (PTY)
+//   HTTP /fs/*                  -> files (list/read/write/mkdir/remove/rename)
+//   GET  /health
+//
+// Protocol (WS):
+//   client -> server : JSON  {"t":"i","d":"<keys>"}  |  {"t":"r","c":cols,"r":rows}
+//   server -> client : plain text frames (shell output)
+//
+// Auth: GitHub gateway private port ko pehle hi protect karta hai. Upar se
+// agar ALPHA_SECRET env set ho to header "x-alpha-secret" (ya ?s=) bhi
+// match hona chahiye.
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const { WebSocketServer } = require("ws");
+
+const PORT = Number(process.env.ALPHA_PORT || 7681);
+const ROOT = path.resolve(process.env.ALPHA_ROOT || "/workspaces");
+const SECRET = process.env.ALPHA_SECRET || "";
+const MAX_BODY = 50 * 1024 * 1024;
+
+let pty = null;
+try {
+  pty = require("node-pty");
+} catch (e) {
+  console.error("node-pty load nahi hua:", e.message);
+}
+
+function authorized(req, url) {
+  if (!SECRET) return true;
+  const got = req.headers["x-alpha-secret"] || url.searchParams.get("s") || "";
+  return got === SECRET;
+}
+
+// Path hamesha ROOT ke andar rahe
+function safePath(p) {
+  const full = path.resolve(ROOT, "." + path.sep + String(p || ""));
+  if (full !== ROOT && !full.startsWith(ROOT + path.sep)) {
+    throw Object.assign(new Error("path ROOT se bahar hai"), { status: 400 });
+  }
+  return full;
+}
+
+function send(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(Object.assign(new Error("body bahut bada"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {});
+      } catch (e) {
+        reject(Object.assign(new Error("JSON galat hai"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+async function handleFs(req, res, url) {
+  const op = url.pathname.replace(/^\/fs\//, "");
+  const q = url.searchParams;
+
+  if (op === "list" && req.method === "GET") {
+    const dir = safePath(q.get("path") || "");
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    const items = [];
+    for (const e of entries) {
+      let size, modifiedAt;
+      try {
+        const st = await fs.promises.stat(path.join(dir, e.name));
+        size = st.size;
+        modifiedAt = st.mtimeMs;
+      } catch (_) {}
+      items.push({ name: e.name, isDirectory: e.isDirectory(), size, modifiedAt });
+    }
+    return send(res, 200, { items });
+  }
+
+  if (op === "read" && req.method === "GET") {
+    const file = safePath(q.get("path"));
+    const buf = await fs.promises.readFile(file);
+    return send(res, 200, { base64: buf.toString("base64") });
+  }
+
+  if (op === "write" && req.method === "PUT") {
+    const b = await readBody(req);
+    const file = safePath(b.path);
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, Buffer.from(String(b.base64 || ""), "base64"));
+    return send(res, 200, { ok: true });
+  }
+
+  if (op === "mkdir" && req.method === "POST") {
+    const b = await readBody(req);
+    await fs.promises.mkdir(safePath(b.path), { recursive: true });
+    return send(res, 200, { ok: true });
+  }
+
+  if (op === "remove" && req.method === "POST") {
+    const b = await readBody(req);
+    const target = safePath(b.path);
+    if (target === ROOT) throw Object.assign(new Error("ROOT delete nahi hoga"), { status: 400 });
+    await fs.promises.rm(target, { recursive: true, force: true });
+    return send(res, 200, { ok: true });
+  }
+
+  if (op === "rename" && req.method === "POST") {
+    const b = await readBody(req);
+    await fs.promises.rename(safePath(b.from), safePath(b.to));
+    return send(res, 200, { ok: true });
+  }
+
+  return send(res, 404, { error: "route nahi mila" });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://x");
+  if (url.pathname === "/health") return send(res, 200, { ok: true, pty: !!pty, root: ROOT });
+  if (!authorized(req, url)) return send(res, 401, { error: "unauthorized" });
+  if (url.pathname.startsWith("/fs/")) {
+    try {
+      await handleFs(req, res, url);
+    } catch (e) {
+      send(res, e.status || (e.code === "ENOENT" ? 404 : 500), { error: e.message, code: e.code });
+    }
+    return;
+  }
+  send(res, 404, { error: "route nahi mila" });
+});
+
+const wss = new WebSocketServer({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url, "http://x");
+  if (url.pathname !== "/pty" || !authorized(req, url)) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => startPty(ws, url));
+});
+
+function startPty(ws, url) {
+  if (!pty) {
+    ws.send("\r\n[server] node-pty available nahi hai\r\n");
+    ws.close();
+    return;
+  }
+  const cols = Number(url.searchParams.get("cols")) || 80;
+  const rows = Number(url.searchParams.get("rows")) || 24;
+  const cwd = fs.existsSync(ROOT) ? ROOT : process.env.HOME || "/";
+  const shell = process.env.SHELL || "bash";
+
+  const term = pty.spawn(shell, [], {
+    name: "xterm-256color",
+    cols,
+    rows,
+    cwd,
+    env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
+  });
+
+  term.onData((d) => {
+    if (ws.readyState === ws.OPEN) ws.send(d);
+  });
+  term.onExit(() => {
+    try { ws.close(); } catch (_) {}
+  });
+
+  ws.on("message", (raw) => {
+    let m;
+    try { m = JSON.parse(raw.toString()); } catch (_) { return; }
+    if (m.t === "i" && typeof m.d === "string") term.write(m.d);
+    else if (m.t === "r" && m.c > 0 && m.r > 0) {
+      try { term.resize(Math.floor(m.c), Math.floor(m.r)); } catch (_) {}
+    }
+  });
+  ws.on("close", () => {
+    try { term.kill(); } catch (_) {}
+  });
+  ws.on("error", () => {
+    try { term.kill(); } catch (_) {}
+  });
+}
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Alphacode server :${PORT} root=${ROOT} pty=${!!pty}`);
+});
