@@ -1,8 +1,9 @@
 {
   "name": "Alphacode Runner",
-  "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
-  "postCreateCommand": "cd ${containerWorkspaceFolder}/server && npm install --omit=dev || true",
-  "postStartCommand": "cd ${containerWorkspaceFolder}/server && { [ -d node_modules/ws ] || npm install --omit=dev; } ; (nohup node server.js > /tmp/alphacode-server.log 2>&1 &)",
+  "image": "https://microsoft.com",
+  "postCreateCommand": "bash server/start.sh",
+  "postStartCommand": "bash server/start.sh",
+  "postAttachCommand": "bash server/start.sh",
   "forwardPorts": [
     7681
   ],
