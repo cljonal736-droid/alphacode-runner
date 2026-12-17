@@ -1,11 +1,18 @@
 {
   "name": "Alphacode Runner",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
-  "postCreateCommand": "cd ${containerWorkspaceFolder}/server && npm install --omit=dev",
-  "postStartCommand": "cd ${containerWorkspaceFolder}/server && (nohup node server.js > /tmp/alphacode-server.log 2>&1 &)",
-  "forwardPorts": [7681],
+  "postCreateCommand": "cd ${containerWorkspaceFolder}/server && npm install --omit=dev || true",
+  "postStartCommand": "cd ${containerWorkspaceFolder}/server && { [ -d node_modules/ws ] || npm install --omit=dev; } ; (nohup node server.js > /tmp/alphacode-server.log 2>&1 &)",
+  "forwardPorts": [
+    7681
+  ],
   "portsAttributes": {
-    "7681": { "label": "Alphacode server", "onAutoForward": "silent" }
+    "7681": {
+      "label": "Alphacode server",
+      "onAutoForward": "silent"
+    }
   },
-  "hostRequirements": { "cpus": 2 }
+  "hostRequirements": {
+    "cpus": 2
+  }
 }
