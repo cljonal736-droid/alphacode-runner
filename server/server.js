@@ -132,7 +132,7 @@ async function handleFs(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
-  if (url.pathname === "/health") return send(res, 200, { ok: true, pty: !!pty, root: ROOT });
+  if (url.pathname === "/health") return send(res, 200, { ok: true, pty: !!pty, fallbackShell: !pty, root: ROOT });
   if (!authorized(req, url)) return send(res, 401, { error: "unauthorized" });
   if (url.pathname.startsWith("/fs/")) {
     try {
@@ -157,24 +157,35 @@ server.on("upgrade", (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => startPty(ws, url));
 });
 
+// node-pty na ho to util-linux ka `script` asli PTY deta hai (resize ke bina).
+function fallbackTerm(shell, cwd, env, cols, rows) {
+  const { spawn } = require("child_process");
+  const child = spawn("script", ["-qfc", shell, "/dev/null"], {
+    cwd,
+    env: { ...env, COLUMNS: String(cols), LINES: String(rows) },
+  });
+  const listeners = [];
+  child.stdout.on("data", (d) => listeners.forEach((f) => f(d.toString("utf8"))));
+  child.stderr.on("data", (d) => listeners.forEach((f) => f(d.toString("utf8"))));
+  return {
+    onData: (f) => listeners.push(f),
+    onExit: (f) => child.on("exit", f),
+    write: (d) => child.stdin.write(d),
+    resize: () => {},
+    kill: () => child.kill(),
+  };
+}
+
 function startPty(ws, url) {
-  if (!pty) {
-    ws.send("\r\n[server] node-pty available nahi hai\r\n");
-    ws.close();
-    return;
-  }
   const cols = Number(url.searchParams.get("cols")) || 80;
   const rows = Number(url.searchParams.get("rows")) || 24;
   const cwd = fs.existsSync(ROOT) ? ROOT : process.env.HOME || "/";
   const shell = process.env.SHELL || "bash";
 
-  const term = pty.spawn(shell, [], {
-    name: "xterm-256color",
-    cols,
-    rows,
-    cwd,
-    env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
-  });
+  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" };
+  const term = pty
+    ? pty.spawn(shell, [], { name: "xterm-256color", cols, rows, cwd, env })
+    : fallbackTerm(shell, cwd, env, cols, rows);
 
   term.onData((d) => {
     if (ws.readyState === ws.OPEN) ws.send(d);
