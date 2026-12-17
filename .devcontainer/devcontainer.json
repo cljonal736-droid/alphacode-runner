@@ -1,6 +1,6 @@
 {
   "name": "Alphacode Runner",
-  "image": "https://microsoft.com",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
   "postCreateCommand": "bash server/start.sh",
   "postStartCommand": "bash server/start.sh",
   "postAttachCommand": "bash server/start.sh",
