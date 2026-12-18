@@ -5,13 +5,23 @@
   "postStartCommand": "bash server/start.sh",
   "postAttachCommand": "bash server/start.sh",
   "forwardPorts": [
-    7681
+    7681,
+    3000,
+    3001,
+    4173,
+    5000,
+    5173,
+    8000,
+    8080
   ],
   "portsAttributes": {
     "7681": {
       "label": "Alphacode server",
       "onAutoForward": "silent"
     }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "silent"
   },
   "hostRequirements": {
     "cpus": 2
