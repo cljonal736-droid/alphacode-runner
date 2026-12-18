@@ -15,6 +15,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { WebSocketServer } = require("ws");
+const { createSessionStore } = require("./sessions");
 
 const PORT = Number(process.env.ALPHA_PORT || 7681);
 const ROOT = path.resolve(process.env.ALPHA_ROOT || "/workspaces");
@@ -197,39 +198,73 @@ function fallbackTerm(shell, cwd, env, cols, rows) {
   };
 }
 
+function spawnTerm(cols, rows) {
+  const cwd = fs.existsSync(ROOT) ? ROOT : process.env.HOME || "/";
+  const shell = process.env.SHELL || "bash";
+  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" };
+  return pty
+    ? pty.spawn(shell, [], { name: "xterm-256color", cols, rows, cwd, env })
+    : fallbackTerm(shell, cwd, env, cols, rows);
+}
+
+// v2 app: shell connection tootne par bhi zinda rehta hai (sid se dobara judta hai).
+const store = createSessionStore({ spawnTerm });
+
 function startPty(ws, url) {
   const cols = Number(url.searchParams.get("cols")) || 80;
   const rows = Number(url.searchParams.get("rows")) || 24;
-  const cwd = fs.existsSync(ROOT) ? ROOT : process.env.HOME || "/";
-  const shell = process.env.SHELL || "bash";
+  const v2 = url.searchParams.get("v") === "2";
+  const sid = v2 ? url.searchParams.get("sid") || `s-${Date.now()}-${Math.random().toString(36).slice(2)}` : `legacy-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const off = Number(url.searchParams.get("off")) || 0;
 
-  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" };
-  const term = pty
-    ? pty.spawn(shell, [], { name: "xterm-256color", cols, rows, cwd, env })
-    : fallbackTerm(shell, cwd, env, cols, rows);
+  // v2: JSON frame {o: output, n: kul-output}. Purana app: seedha text.
+  const client = {
+    send: (text, total) => {
+      if (ws.readyState !== ws.OPEN) return;
+      ws.send(v2 ? JSON.stringify({ o: text, n: total }) : text);
+    },
+    close: () => {
+      try { ws.close(); } catch (_) {}
+    },
+  };
 
-  term.onData((d) => {
-    if (ws.readyState === ws.OPEN) ws.send(d);
-  });
-  term.onExit(() => {
-    try { ws.close(); } catch (_) {}
-  });
+  let handle;
+  try {
+    handle = store.attach(sid, { cols, rows, off }, client);
+  } catch (e) {
+    ws.send(v2 ? JSON.stringify({ o: `\r\n[server] shell nahi khula: ${e.message}\r\n`, n: 0 }) : `\r\n[server] shell nahi khula: ${e.message}\r\n`);
+    ws.close();
+    return;
+  }
+
+  ws.isAlive = true;
+  ws.on("pong", () => { ws.isAlive = true; });
 
   ws.on("message", (raw) => {
     let m;
     try { m = JSON.parse(raw.toString()); } catch (_) { return; }
-    if (m.t === "i" && typeof m.d === "string") term.write(m.d);
-    else if (m.t === "r" && m.c > 0 && m.r > 0) {
-      try { term.resize(Math.floor(m.c), Math.floor(m.r)); } catch (_) {}
-    }
+    if (m.t === "i" && typeof m.d === "string") handle.write(m.d);
+    else if (m.t === "r" && m.c > 0 && m.r > 0) handle.resize(Math.floor(m.c), Math.floor(m.r));
+    else if (m.t === "x") handle.kill(); // app ne khud band kiya: shell bhi band
+    // m.t === "p": heartbeat, kuch nahi karna
   });
-  ws.on("close", () => {
-    try { term.kill(); } catch (_) {}
-  });
-  ws.on("error", () => {
-    try { term.kill(); } catch (_) {}
-  });
+
+  const gone = () => (v2 ? handle.detach() : handle.kill());
+  ws.on("close", gone);
+  ws.on("error", gone);
 }
+
+// Gateway/network ke beech me chupchap mare hue connections pakadne ke liye ping.
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    try { ws.ping(); } catch (_) {}
+  }
+}, 25000).unref();
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Alphacode server :${PORT} root=${ROOT} pty=${!!pty}`);
