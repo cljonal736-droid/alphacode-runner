@@ -130,10 +130,31 @@ async function handleFs(req, res, url) {
   return send(res, 404, { error: "route nahi mila" });
 }
 
+// Chalte (LISTEN) TCP ports: /proc/net/tcp aur tcp6 se. Runner ka apna port, ssh aur system ports chhod dete hain.
+function listeningPorts() {
+  const ports = new Set();
+  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text = "";
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (_) {
+      continue;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 4 || cols[3] !== "0A") continue; // 0A = LISTEN
+      const port = parseInt(cols[1].split(":")[1], 16);
+      if (port > 1023 && port < 32768 && port !== PORT && port !== 2222) ports.add(port);
+    }
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/health") return send(res, 200, { ok: true, pty: !!pty, fallbackShell: !pty, root: ROOT });
   if (!authorized(req, url)) return send(res, 401, { error: "unauthorized" });
+  if (url.pathname === "/ports") return send(res, 200, { ports: listeningPorts() });
   if (url.pathname.startsWith("/fs/")) {
     try {
       await handleFs(req, res, url);
