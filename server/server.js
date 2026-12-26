@@ -2,6 +2,8 @@
 //   WS   /pty?cols=80&rows=24   -> asli shell (PTY)
 //   HTTP /fs/*                  -> files (list/read/write/mkdir/remove/rename)
 //   GET  /health
+//   GET  /model                 -> coding model ki halat (ready / downloading / ...)
+//   POST /complete {prefix,suffix} -> ghost-text completion {text, ms}
 //
 // Protocol (WS):
 //   client -> server : JSON  {"t":"i","d":"<keys>"}  |  {"t":"r","c":cols,"r":rows}
@@ -16,6 +18,11 @@ const fs = require("fs");
 const path = require("path");
 const { WebSocketServer } = require("ws");
 const { createSessionStore } = require("./sessions");
+const { createCompletion } = require("./completion");
+
+// Koi anjaana error aaye to server girna nahi chahiye: log likho aur chalte raho.
+process.on("uncaughtException", (e) => console.error(new Date().toISOString(), "uncaughtException:", e && e.stack ? e.stack : e));
+process.on("unhandledRejection", (e) => console.error(new Date().toISOString(), "unhandledRejection:", e && e.stack ? e.stack : e));
 
 const PORT = Number(process.env.ALPHA_PORT || 7681);
 const ROOT = path.resolve(process.env.ALPHA_ROOT || "/workspaces");
@@ -151,11 +158,33 @@ function listeningPorts() {
   return [...ports].sort((a, b) => a - b);
 }
 
+// Ghost-text: chhota coding model (llama-server, model-setup.js chalata hai)
+const completion = createCompletion();
+
+async function handleComplete(req, res) {
+  const ac = new AbortController();
+  // app ne request chhod di (ya nayi aa gayi) to model ka kaam bhi rok do
+  res.on("close", () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  try {
+    const b = await readBody(req);
+    const out = await completion.complete({ prefix: b.prefix, suffix: b.suffix, maxTokens: b.maxTokens, signal: ac.signal });
+    if (!res.writableEnded) send(res, 200, out);
+  } catch (e) {
+    if (res.writableEnded) return;
+    if (e.notReady) return send(res, 503, { error: "model abhi ready nahi hai", ...(await completion.status()) });
+    send(res, e.status || 500, { error: e.message });
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/health") return send(res, 200, { ok: true, pty: !!pty, fallbackShell: !pty, root: ROOT });
   if (!authorized(req, url)) return send(res, 401, { error: "unauthorized" });
   if (url.pathname === "/ports") return send(res, 200, { ports: listeningPorts() });
+  if (url.pathname === "/model" && req.method === "GET") return send(res, 200, await completion.status());
+  if (url.pathname === "/complete" && req.method === "POST") return handleComplete(req, res);
   if (url.pathname.startsWith("/fs/")) {
     try {
       await handleFs(req, res, url);
