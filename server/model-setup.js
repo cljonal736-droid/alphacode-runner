@@ -149,24 +149,21 @@ function extract(archive, dir) {
 }
 
 async function installBinary() {
-  setState("downloading", "llama.cpp ka latest build dhoondh raha hoon");
-  // /releases/latest kaam nahi karta: asli builds "prerelease" hote hain aur latest me sirf ek stub file hoti hai.
-  const rels = await githubJson("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=6");
-  let rel = null;
+  setState("downloading", "llama.cpp ka release dhoondh raha hoon");
+  // releases/latest me kabhi-kabhi sirf nightly-tag.txt hota hai, isliye recent releases list check karte hain
+  const releases = await githubJson("https://github.com");
   let asset = null;
-  for (const r of Array.isArray(rels) ? rels : []) {
-    asset = pickAsset(r.assets || []);
+  let tag = "";
+  for (const rel of releases) {
+    asset = pickAsset(rel.assets || []);
     if (asset) {
-      rel = r;
+      tag = rel.tag_name;
       break;
     }
   }
-  if (!asset) {
-    const first = (Array.isArray(rels) && rels[0]) || {};
-    const names = (first.assets || []).map((a) => a.name).filter((n) => /ubuntu|linux/i.test(n)).slice(0, 6).join(", ");
-    throw new Error(`llama.cpp: ${Array.isArray(rels) ? rels.length : 0} release dekhe, Linux CPU build nahi mila (${first.tag_name || "?"}: ${names || "koi linux asset nahi"})`);
-  }
-  log(`llama.cpp ${rel.tag_name}: ${asset.name}`);
+  if (!asset) throw new Error("llama.cpp: recent releases me Linux CPU build nahi mila");
+
+  setState("downloading", `llama.cpp (${tag}) download ho raha hai`, 0);
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const archive = path.join(BIN_DIR, asset.name);
   await downloadTo(asset.browser_download_url, archive, "llama.cpp");
@@ -200,7 +197,7 @@ function ensureLibs(bin) {
 
 async function resolveModelFile() {
   if (process.env.ALPHA_MODEL_FILE) return process.env.ALPHA_MODEL_FILE;
-  const r = await fetch(`https://huggingface.co/api/models/${REPO}`, { headers: { "user-agent": "alphacode-runner" } });
+  const r = await fetch(`https://huggingface.co{REPO}`, { headers: { "user-agent": "alphacode-runner" } });
   if (!r.ok) throw new Error(`Hugging Face API ${r.status}: ${REPO}`);
   const info = await r.json();
   const files = (info.siblings || []).map((s) => s.rfilename).filter((f) => /\.gguf$/i.test(f) && !/mmproj|imatrix/i.test(f));
@@ -220,7 +217,7 @@ function localModel() {
 async function installModel() {
   const file = await resolveModelFile();
   const dest = path.join(MODEL_DIR, path.basename(file));
-  await downloadTo(`https://huggingface.co/${REPO}/resolve/main/${file.split("/").map(encodeURIComponent).join("/")}`, dest, "model");
+  await downloadTo(`https://huggingface.co{REPO}/resolve/main/${file.split("/").map(encodeURIComponent).join("/")}`, dest, "model");
   return dest;
 }
 
@@ -230,7 +227,15 @@ async function startLlama(bin, model, env) {
   const threads = Math.max(1, os.cpus().length);
   const out = fs.openSync(LLAMA_LOG, "a");
   fs.writeSync(out, `\n=== llama-server start ${new Date().toISOString()} threads=${threads} model=${path.basename(model)} ===\n`);
-  const args = ["-m", model, "--host", "127.0.0.1", "--port", String(PORT), "-c", "2048", "-t", String(threads), "-np", "1"];
+  const args = [
+    "-m", model,
+    "--host", "127.0.0.1",
+    "--port", String(PORT),
+    "-c", "2048",
+    "-t", String(threads),
+    "-np", "1",
+    "--cache-reuse", "256",
+  ];
   const child = spawn(bin, args, { detached: true, stdio: ["ignore", out, out], env });
   let exited = false;
   child.on("exit", (code) => {
@@ -264,12 +269,10 @@ async function main() {
     setState("error", e && e.message ? e.message : String(e));
     process.exitCode = 1;
   } finally {
-    releaseLock();
-  }
+releaseLock();
 }
-
+}
 if (require.main === module) {
-  main();
+main();
 }
-
 module.exports = { main, pickAsset, findBin, resolveModelFile };
