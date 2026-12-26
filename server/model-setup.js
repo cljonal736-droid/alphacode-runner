@@ -149,10 +149,24 @@ function extract(archive, dir) {
 }
 
 async function installBinary() {
-  setState("downloading", "llama.cpp ka latest release dhoondh raha hoon");
-  const rel = await githubJson("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest");
-  const asset = pickAsset(rel.assets || []);
-  if (!asset) throw new Error(`llama.cpp ${rel.tag_name}: Linux CPU build nahi mila`);
+  setState("downloading", "llama.cpp ka latest build dhoondh raha hoon");
+  // /releases/latest kaam nahi karta: asli builds "prerelease" hote hain aur latest me sirf ek stub file hoti hai.
+  const rels = await githubJson("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=6");
+  let rel = null;
+  let asset = null;
+  for (const r of Array.isArray(rels) ? rels : []) {
+    asset = pickAsset(r.assets || []);
+    if (asset) {
+      rel = r;
+      break;
+    }
+  }
+  if (!asset) {
+    const first = (Array.isArray(rels) && rels[0]) || {};
+    const names = (first.assets || []).map((a) => a.name).filter((n) => /ubuntu|linux/i.test(n)).slice(0, 6).join(", ");
+    throw new Error(`llama.cpp: ${Array.isArray(rels) ? rels.length : 0} release dekhe, Linux CPU build nahi mila (${first.tag_name || "?"}: ${names || "koi linux asset nahi"})`);
+  }
+  log(`llama.cpp ${rel.tag_name}: ${asset.name}`);
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const archive = path.join(BIN_DIR, asset.name);
   await downloadTo(asset.browser_download_url, archive, "llama.cpp");
