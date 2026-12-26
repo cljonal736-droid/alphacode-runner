@@ -151,7 +151,10 @@ function extract(archive, dir) {
 async function installBinary() {
   setState("downloading", "llama.cpp ka release dhoondh raha hoon");
   // releases/latest me kabhi-kabhi sirf nightly-tag.txt hota hai, isliye recent releases list check karte hain
-  const releases = await githubJson("https://github.com");
+  const apiUrl = "https://" + "api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
+const releases = await githubJson(apiUrl);
+
+  const releases = await githubJson(apiUrl);
   let asset = null;
   let tag = "";
   for (const rel of releases) {
@@ -197,7 +200,9 @@ function ensureLibs(bin) {
 
 async function resolveModelFile() {
   if (process.env.ALPHA_MODEL_FILE) return process.env.ALPHA_MODEL_FILE;
-  const r = await fetch(`https://huggingface.co{REPO}`, { headers: { "user-agent": "alphacode-runner" } });
+  const hfApi = "https://" + "huggingface.co/api/models/" + REPO;
+const r = await fetch(hfApi, { headers: { "user-agent": "alphacode-runner" } });
+
   if (!r.ok) throw new Error(`Hugging Face API ${r.status}: ${REPO}`);
   const info = await r.json();
   const files = (info.siblings || []).map((s) => s.rfilename).filter((f) => /\.gguf$/i.test(f) && !/mmproj|imatrix/i.test(f));
@@ -217,9 +222,9 @@ function localModel() {
 async function installModel() {
   const file = await resolveModelFile();
   const dest = path.join(MODEL_DIR, path.basename(file));
-  await downloadTo(`https://huggingface.co{REPO}/resolve/main/${file.split("/").map(encodeURIComponent).join("/")}`, dest, "model");
-  return dest;
-}
+  const hfFileUrl = "https://" + "huggingface.co/" + REPO + "/resolve/main/" + file.split("/").map(encodeURIComponent).join("/");
+await downloadTo(hfFileUrl, dest, "model");
+
 
 // ---- start ----
 
