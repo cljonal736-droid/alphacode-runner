@@ -2,9 +2,6 @@
 //
 //   attach(sid, {cols, rows, off}, client)  -> handle { write, resize, kill, detach }
 //   client = { send(text, total), close() }   // total = ab tak ka kul output (chars)
-//
-// Output ka peecha rakha jata hai (cap tak). Dobara judte waqt client apna `off` (jitna output
-// dekh chuka) bhejta hai, aur server sirf uske baad ka bhejta hai.
 
 function createSessionStore({ spawnTerm, cap = 200000, detachMs = 12 * 60 * 60 * 1000 }) {
   const sessions = new Map();
@@ -46,18 +43,21 @@ function createSessionStore({ spawnTerm, cap = 200000, detachMs = 12 * 60 * 60 *
       s = create(sid, cols, rows);
     } else {
       clearTimeout(s.timer);
-      if (s.client && s.client !== client) {
-        try { s.client.close(); } catch (_) {}
+      const prevClient = s.client;
+      s.client = client;
+      if (prevClient && prevClient !== client) {
+        try { prevClient.close(); } catch (_) {}
       }
       try { s.term.resize(cols, rows); } catch (_) {}
     }
     s.client = client;
 
-    // Jo output client ne abhi tak nahi dekha, wo bhejo.
+    // Jo output client ne abhi tak nahi dekha, wo bhejo (session reset hone par off > total handle karein).
     const total = s.bufStart + s.buf.length;
-    if (off < total) {
-      const from = Math.max(off, s.bufStart) - s.bufStart;
-      const replay = (off < s.bufStart ? "\r\n[...purana output chhut gaya...]\r\n" : "") + s.buf.slice(from);
+    const effectiveOff = off > total ? 0 : off;
+    if (effectiveOff < total) {
+      const from = Math.max(effectiveOff, s.bufStart) - s.bufStart;
+      const replay = (effectiveOff < s.bufStart ? "\r\n[...purana output chhut gaya...]\r\n" : "") + s.buf.slice(from);
       if (replay) client.send(replay, total);
     }
 
@@ -70,6 +70,7 @@ function createSessionStore({ spawnTerm, cap = 200000, detachMs = 12 * 60 * 60 *
         s.client = null;
         clearTimeout(s.timer);
         s.timer = setTimeout(() => destroy(sid), detachMs);
+        s.timer.unref?.();
       },
     };
   }
