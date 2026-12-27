@@ -177,6 +177,48 @@ async function handleComplete(req, res) {
     send(res, e.status || 500, { error: e.message });
   }
 }
+async function handleChat(req, res) {
+  const ac = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  try {
+    const b = await readBody(req);
+    const stream = b.stream !== false;
+    const llamaPort = Number(process.env.ALPHA_LLAMA_PORT || 8012);
+
+    const llamaRes = await fetch(`http://127.0.0.1:${llamaPort}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        messages: Array.isArray(b.messages) ? b.messages : [],
+        max_tokens: Math.max(32, Math.min(1024, Number(b.maxTokens) || 512)),
+        temperature: typeof b.temperature === "number" ? b.temperature : 0.3,
+        stream,
+      }),
+      signal: ac.signal,
+    });
+
+    if (!llamaRes.ok) {
+      return send(res, 503, { error: "model abhi ready nahi hai", ...(await completion.status()) });
+    }
+
+    if (!stream) {
+      return send(res, 200, await llamaRes.json());
+    }
+
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    require("stream").Readable.fromWeb(llamaRes.body).pipe(res);
+  } catch (e) {
+    if (ac.signal.aborted || res.writableEnded) return;
+    send(res, e.status || 502, { error: e.message });
+  }
+}
+
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
@@ -185,6 +227,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/ports") return send(res, 200, { ports: listeningPorts() });
   if (url.pathname === "/model" && req.method === "GET") return send(res, 200, await completion.status());
   if (url.pathname === "/complete" && req.method === "POST") return handleComplete(req, res);
+  if (url.pathname === "/chat" && req.method === "POST") return handleChat(req, res);
   if (url.pathname.startsWith("/fs/")) {
     try {
       await handleFs(req, res, url);
