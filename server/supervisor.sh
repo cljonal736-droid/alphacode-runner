@@ -6,12 +6,14 @@ cd "$(dirname "$0")" || exit 1
 
 LOG=/tmp/alphacode-server.log
 LLAMA_PORT="${ALPHA_LLAMA_PORT:-8012}"
+CHAT_PORT="${ALPHA_CHAT_PORT:-8013}" # sirf ALPHA_CHAT=on par dekha jaata hai
 
 # Model watcher (background): model server na chal raha ho to model-setup.js chalao (wo khud download/start sambhalta hai)
 if [ "${ALPHA_MODEL:-on}" != "off" ]; then
   (
     while true; do
-      curl -fs -m 2 "http://127.0.0.1:${LLAMA_PORT}/health" >/dev/null 2>&1 \
+      { curl -fs -m 2 "http://127.0.0.1:${LLAMA_PORT}/health" >/dev/null 2>&1 \
+        && { [ "${ALPHA_CHAT:-off}" != "on" ] || curl -fs -m 2 "http://127.0.0.1:${CHAT_PORT}/health" >/dev/null 2>&1; }; } \
         || node model-setup.js >>/tmp/alphacode-model.log 2>&1
       sleep "${ALPHA_WATCH_SECS:-120}"
     done
