@@ -11,7 +11,7 @@ const fs = require("fs");
 
 const MAX_PREFIX = 1600; // chars (~400 tokens): 2 CPU cores par zyada context bahut dheema padta hai
 const MAX_SUFFIX = 500;
-const MAX_LINES = 6;
+const MAX_LINES = 3;
 
 // prefix ka aakhri hissa, line ki shuruaat se (adhoori pehli line hata dete hain)
 function tail(s, max) {
@@ -58,7 +58,7 @@ function createCompletion({
     return { state: st.state || "not-started", message: st.message || "", pct: st.pct };
   }
 
-  async function complete({ prefix, suffix, signal, maxTokens = 64 }) {
+  async function complete({ prefix, suffix, signal, maxTokens = 32 }) {
     const p = tail(String(prefix || ""), MAX_PREFIX);
     const s = head(String(suffix || ""), MAX_SUFFIX);
 
@@ -81,13 +81,14 @@ function createCompletion({
             input_prefix: p,
             input_suffix: s,
             prompt: "",
-            n_predict: Math.max(8, Math.min(160, Number(maxTokens) || 64)),
+            n_predict: Math.max(8, Math.min(128, Number(maxTokens) || 32)),
             temperature: 0.2,
             top_k: 40,
             top_p: 0.95,
             stream: false,
             cache_prompt: true, // pichli request ka common prefix dobara process nahi hota
             t_max_predict_ms: 4000,
+            stop: ["\n\n", "<|endoftext|>", "<|fim_pad|>", "<|file_sep|>"],
           }),
           signal: ac.signal,
         });
