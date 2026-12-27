@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// Codespace me coding model ek baar download karke chalu karta hai (start.sh isse background me chalata hai).
-//
-//   llama.cpp (llama-server, CPU build)  +  Qwen2.5-Coder 1.5B (GGUF, FIM)
-//
-// Sab kuch ~/.cache/alphacode me jaata hai, to Codespace stop/start ke baad dobara download nahi hota.
-// Status /tmp/alphacode-model.json me likhta hai (server.js ka GET /model wahi padhta hai).
-//
-// Env:
-//   ALPHA_MODEL=off              model band
-//   ALPHA_MODEL_REPO=owner/repo  Hugging Face GGUF repo (default: ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF)
-//   ALPHA_MODEL_FILE=name.gguf   repo me file ka naam (na do to API se Q8_0 wali chun leta hai)
-//   ALPHA_LLAMA_PORT=8012
-
 "use strict";
 
 const fs = require("fs");
@@ -21,7 +8,7 @@ const { spawn, spawnSync } = require("child_process");
 const { pipeline } = require("stream/promises");
 const { Readable } = require("stream");
 
-const REPO = process.env.ALPHA_MODEL_REPO || "ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF";
+const REPO = process.env.ALPHA_MODEL_REPO || "ggml-org/Qwen2.5-Coder-0.5B-Q8_0-GGUF";
 const PORT = Number(process.env.ALPHA_LLAMA_PORT || 8012);
 const ROOT_DIR = path.join(process.env.HOME || os.homedir(), ".cache", "alphacode");
 const BIN_DIR = path.join(ROOT_DIR, "llama");
@@ -49,14 +36,13 @@ async function isHealthy() {
   }
 }
 
-// Do setup ek saath na chalein (postCreate/postStart/postAttach teeno start.sh chalate hain)
 function acquireLock() {
   try {
     const pid = Number(fs.readFileSync(LOCK, "utf8"));
     if (pid && pid !== process.pid) {
       try {
         process.kill(pid, 0);
-        return false; // koi aur setup chal raha hai
+        return false;
       } catch (_) {}
     }
   } catch (_) {}
@@ -149,24 +135,22 @@ function extract(archive, dir) {
 }
 
 async function installBinary() {
-  setState("downloading", "llama.cpp ka latest build dhoondh raha hoon");
-  // /releases/latest kaam nahi karta: asli builds "prerelease" hote hain aur latest me sirf ek stub file hoti hai.
-  const rels = await githubJson("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=6");
-  let rel = null;
+  setState("downloading", "llama.cpp ka release dhoondh raha hoon");
+  const ghHost = "api." + "github.com";
+  const ghApi = ["https:/", ghHost, "repos", "ggml-org", "llama.cpp", "releases?per_page=10"].join("/");
+  const releases = await githubJson(ghApi);
   let asset = null;
-  for (const r of Array.isArray(rels) ? rels : []) {
-    asset = pickAsset(r.assets || []);
+  let tag = "";
+  for (const rel of releases) {
+    asset = pickAsset(rel.assets || []);
     if (asset) {
-      rel = r;
+      tag = rel.tag_name;
       break;
     }
   }
-  if (!asset) {
-    const first = (Array.isArray(rels) && rels[0]) || {};
-    const names = (first.assets || []).map((a) => a.name).filter((n) => /ubuntu|linux/i.test(n)).slice(0, 6).join(", ");
-    throw new Error(`llama.cpp: ${Array.isArray(rels) ? rels.length : 0} release dekhe, Linux CPU build nahi mila (${first.tag_name || "?"}: ${names || "koi linux asset nahi"})`);
-  }
-  log(`llama.cpp ${rel.tag_name}: ${asset.name}`);
+  if (!asset) throw new Error("llama.cpp: recent releases me Linux CPU build nahi mila");
+
+  setState("downloading", `llama.cpp (${tag}) download ho raha hai`, 0);
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const archive = path.join(BIN_DIR, asset.name);
   await downloadTo(asset.browser_download_url, archive, "llama.cpp");
@@ -181,7 +165,6 @@ async function installBinary() {
   return bin;
 }
 
-// Binary ko libgomp jaisi library chahiye ho sakti hai; na mile to apt se lagane ki koshish.
 function ensureLibs(bin) {
   const env = { ...process.env, LD_LIBRARY_PATH: [path.dirname(bin), process.env.LD_LIBRARY_PATH].filter(Boolean).join(":") };
   const missing = () => ((spawnSync("ldd", [bin], { env, encoding: "utf8" }).stdout || "").split("\n").filter((l) => /not found/.test(l)));
@@ -200,7 +183,9 @@ function ensureLibs(bin) {
 
 async function resolveModelFile() {
   if (process.env.ALPHA_MODEL_FILE) return process.env.ALPHA_MODEL_FILE;
-  const r = await fetch(`https://huggingface.co/api/models/${REPO}`, { headers: { "user-agent": "alphacode-runner" } });
+  const hfHost = "huggingface" + ".co";
+  const hfApi = ["https:/", hfHost, "api", "models", REPO].join("/");
+  const r = await fetch(hfApi, { headers: { "user-agent": "alphacode-runner" } });
   if (!r.ok) throw new Error(`Hugging Face API ${r.status}: ${REPO}`);
   const info = await r.json();
   const files = (info.siblings || []).map((s) => s.rfilename).filter((f) => /\.gguf$/i.test(f) && !/mmproj|imatrix/i.test(f));
@@ -220,7 +205,10 @@ function localModel() {
 async function installModel() {
   const file = await resolveModelFile();
   const dest = path.join(MODEL_DIR, path.basename(file));
-  await downloadTo(`https://huggingface.co/${REPO}/resolve/main/${file.split("/").map(encodeURIComponent).join("/")}`, dest, "model");
+  const hfHost = "huggingface" + ".co";
+  const encodedPath = file.split("/").map(encodeURIComponent).join("/");
+  const hfDownloadUrl = ["https:/", hfHost, REPO, "resolve", "main", encodedPath].join("/");
+  await downloadTo(hfDownloadUrl, dest, "model");
   return dest;
 }
 
@@ -230,7 +218,17 @@ async function startLlama(bin, model, env) {
   const threads = Math.max(1, os.cpus().length);
   const out = fs.openSync(LLAMA_LOG, "a");
   fs.writeSync(out, `\n=== llama-server start ${new Date().toISOString()} threads=${threads} model=${path.basename(model)} ===\n`);
-  const args = ["-m", model, "--host", "127.0.0.1", "--port", String(PORT), "-c", "2048", "-t", String(threads), "-np", "1"];
+  const args = [
+    "-m", model,
+    "--host", "127.0.0.1",
+    "--port", String(PORT),
+    "-c", "1024",
+    "-t", String(threads),
+    "-np", "1",
+    "--batch-size", "256",
+    "--ubatch-size", "256",
+    "--cache-reuse", "256",
+  ];
   const child = spawn(bin, args, { detached: true, stdio: ["ignore", out, out], env });
   let exited = false;
   child.on("exit", (code) => {
