@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require("child_process");
 const { pipeline } = require("stream/promises");
 const { Readable } = require("stream");
 
-const REPO = process.env.ALPHA_MODEL_REPO || "ggml-org/Qwen2.5-Coder-0.5B-Q8_0-GGUF";
+const REPO = process.env.ALPHA_MODEL_REPO || "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF";
 const PORT = Number(process.env.ALPHA_LLAMA_PORT || 8012);
 const ROOT_DIR = path.join(process.env.HOME || os.homedir(), ".cache", "alphacode");
 const BIN_DIR = path.join(ROOT_DIR, "llama");
@@ -179,7 +179,7 @@ function ensureLibs(bin) {
   return env;
 }
 
-// ---- model file ----
+// ---- model file (~1 GB Q4_K_M priority) ----
 
 async function resolveModelFile() {
   if (process.env.ALPHA_MODEL_FILE) return process.env.ALPHA_MODEL_FILE;
@@ -190,7 +190,7 @@ async function resolveModelFile() {
   const info = await r.json();
   const files = (info.siblings || []).map((s) => s.rfilename).filter((f) => /\.gguf$/i.test(f) && !/mmproj|imatrix/i.test(f));
   if (!files.length) throw new Error(`${REPO} me .gguf file nahi mili`);
-  return files.find((f) => /q8_0/i.test(f)) || files[0];
+  return files.find((f) => /q4_k_m/i.test(f)) || files.find((f) => /q8_0/i.test(f)) || files[0];
 }
 
 function localModel() {
@@ -212,7 +212,7 @@ async function installModel() {
   return dest;
 }
 
-// ---- start ----
+// ---- start (-np 2: 1 slot Ghost ke liye, 1 slot Chat ke liye) ----
 
 async function startLlama(bin, model, env) {
   const threads = Math.max(1, os.cpus().length);
@@ -222,9 +222,9 @@ async function startLlama(bin, model, env) {
     "-m", model,
     "--host", "127.0.0.1",
     "--port", String(PORT),
-    "-c", "1024",
+    "-c", "2048",
     "-t", String(threads),
-    "-np", "1",
+    "-np", "2",
     "--batch-size", "256",
     "--ubatch-size", "256",
     "--cache-reuse", "256",
