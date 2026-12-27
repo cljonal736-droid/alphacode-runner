@@ -1,19 +1,10 @@
-// Ghost-text completion: Codespace ke andar chalte llama-server (Qwen2.5-Coder, FIM) ko /infill bhejta hai.
-//
-//   const c = createCompletion();
-//   await c.complete({ prefix, suffix, signal })  -> { text, ms }
-//   await c.status()                              -> { state: "ready" | "downloading" | ... }
-//
-// Ek waqt me sirf ek request chalti hai: nayi aate hi purani cancel (CPU model par purani
-// request ka jawab kisi kaam ka nahi hota).
-
+// Ghost-text completion: File path context, smart single-line vs multi-line mode, aur duplicate suffix cleanup.
 const fs = require("fs");
 
-const MAX_PREFIX = 1200; // chars (~400 tokens): 2 CPU cores par zyada context bahut dheema padta hai
-const MAX_SUFFIX = 500;
-const MAX_LINES = 6;
+const MAX_PREFIX = 1100;
+const MAX_SUFFIX = 300;
+const MAX_LINES = 10;
 
-// prefix ka aakhri hissa, line ki shuruaat se (adhoori pehli line hata dete hain)
 function tail(s, max) {
   if (s.length <= max) return s;
   const cut = s.slice(s.length - max);
@@ -21,12 +12,24 @@ function tail(s, max) {
   return nl >= 0 && nl < 200 ? cut.slice(nl + 1) : cut;
 }
 
-// suffix ka shuruaati hissa, poori line par khatam
 function head(s, max) {
   if (s.length <= max) return s;
   const cut = s.slice(0, max);
   const nl = cut.lastIndexOf("\n");
   return nl > max - 200 ? cut.slice(0, nl) : cut;
+}
+
+// Agar suggestion ka end cursor ke baad wale text (suffix) se overlap kare to duplicate hata dein
+function stripSuffixOverlap(text, suffix) {
+  const s = suffix.trimStart();
+  if (!s) return text;
+  const maxCheck = Math.min(text.length, s.length, 40);
+  for (let len = maxCheck; len >= 1; len--) {
+    if (text.endsWith(s.slice(0, len))) {
+      return text.slice(0, text.length - len);
+    }
+  }
+  return text;
 }
 
 function createCompletion({
@@ -58,9 +61,29 @@ function createCompletion({
     return { state: st.state || "not-started", message: st.message || "", pct: st.pct };
   }
 
-  async function complete({ prefix, suffix, signal, maxTokens = 32 }) {
-    const p = tail(String(prefix || ""), MAX_PREFIX);
-    const s = head(String(suffix || ""), MAX_SUFFIX);
+  async function complete({ prefix, suffix, path: filePath, lang, signal, maxTokens }) {
+    const rawPrefix = String(prefix || "");
+    const rawSuffix = String(suffix || "");
+
+    // Copilot-style file path header taaki model language aur file ka maksad samjhe
+    const header = filePath ? `// File: ${filePath}${lang ? ` (${lang})` : ""}\n` : "";
+    const p = header + tail(rawPrefix, MAX_PREFIX);
+    const s = head(rawSuffix, MAX_SUFFIX);
+
+    // Smart Mode: Agar user line ke beech me type kar raha hai to fast single-line dein;
+    // agar nayi line ya '{' / ':' ke baad hai to poora multi-line block dein.
+    const lastLine = rawPrefix.split("\n").pop() || "";
+    const trimmedLine = lastLine.trim();
+    const isBlockStart =
+      trimmedLine === "" ||
+      /[{:(\[=>]$/.test(trimmedLine) ||
+      trimmedLine.startsWith("//") ||
+      trimmedLine.startsWith("#");
+
+    const tokens = Number(maxTokens) || (isBlockStart ? 80 : 28);
+    const stops = isBlockStart
+      ? ["<|endoftext|>", "<|fim_pad|>", "<|file_sep|>"]
+      : ["\n", "<|endoftext|>", "<|fim_pad|>", "<|file_sep|>"];
 
     if (inflight) inflight.abort();
     const ac = new AbortController();
@@ -81,14 +104,12 @@ function createCompletion({
             input_prefix: p,
             input_suffix: s,
             prompt: "",
-            n_predict: Math.max(8, Math.min(160, Number(maxTokens) || 32)),
-            temperature: 0.2,
-            top_k: 40,
-            top_p: 0.95,
+            n_predict: Math.max(8, Math.min(160, tokens)),
+            temperature: 0.0,
             stream: false,
-            stop: ["\n\n"], // blank line par ruk jao: aage ka faltu code generate nahi hota
-            cache_prompt: true, // pichli request ka common prefix dobara process nahi hota
-            t_max_predict_ms: 2500,
+            cache_prompt: true,
+            t_max_predict_ms: 5000,
+            stop: stops,
           }),
           signal: ac.signal,
         });
@@ -108,8 +129,8 @@ function createCompletion({
         throw Object.assign(new Error(String(msg)), { status: res.status === 503 ? 503 : 502, notReady: res.status === 503 });
       }
 
-      // kabhi kabhi model ke special tokens (<|fim_pad|>, <|endoftext|> ...) text me aa jaate hain: wahin kaat do
       let text = String((data && data.content) || "").replace(/<\|[\w-]+\|>[\s\S]*$/, "").replace(/\s+$/, "");
+      text = stripSuffixOverlap(text, rawSuffix);
       if (!text.trim()) text = "";
       text = text.split("\n").slice(0, MAX_LINES).join("\n");
 
