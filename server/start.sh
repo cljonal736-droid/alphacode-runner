@@ -2,7 +2,7 @@
 cd "$(dirname "$0")" || exit 1
 [ -d node_modules/node-pty ] || npm install --omit=dev
 
-pkill -f "node.*server\.js" 2>/dev/null || true
+pkill -f "[n]ode server.js" 2>/dev/null || true
 echo "=== start $(date -u +%FT%TZ) ===" >> /tmp/alphacode-server.log
 nohup node server.js </dev/null >>/tmp/alphacode-server.log 2>&1 &
 disown
